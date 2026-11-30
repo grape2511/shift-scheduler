@@ -110,7 +110,7 @@ export const TASK_STYLES: Record<
 > = {
   Dashboard: {
     bg: 'bg-blue-50',
-    iconUrl: '/icons/dashboard.png',
+    iconUrl: '/icons/revive.png',
     tooltip: 'This shift you will mainly work on Dashboard Tickets',
   },
   'Intercom + Notion': {
