@@ -606,12 +606,12 @@ export function AgentsView() {
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-gray-500 mb-1">{timeOffMode === 'period' ? 'Start Date' : 'Date'}</label>
-                <input type="date" value={timeOffDate} onChange={e => setTimeOffDate(e.target.value)} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" autoFocus />
+                <input type="date" value={timeOffDate} onChange={e => setTimeOffDate(e.target.value)} min="2020-01-01" max="2100-12-31" className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" autoFocus />
               </div>
               {timeOffMode === 'period' && (
                 <div>
                   <label className="block text-xs font-medium text-gray-500 mb-1">End Date</label>
-                  <input type="date" value={timeOffEndDate} onChange={e => setTimeOffEndDate(e.target.value)} min={timeOffDate} className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                  <input type="date" value={timeOffEndDate} onChange={e => setTimeOffEndDate(e.target.value)} min={timeOffDate} max="2100-12-31" className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
                 </div>
               )}
               <div>
