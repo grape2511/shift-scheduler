@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useApp } from '../store/AppContext';
 import { Clock, X } from 'lucide-react';
+import { hoursChangeBlock } from '../utils/workWeek';
 import type { Shift } from '../types';
 
 /**
@@ -30,6 +31,19 @@ export function EditHoursModal({ shift, onClose, onSaved }: { shift: Shift; onCl
 
   const handleSave = () => {
     if (invalid) return;
+    const ids = new Set(targets.map(s => s.id));
+    const partials = state.partials || [];
+    const blocked = hoursChangeBlock(
+      me,
+      targets.map(s => s.date),
+      { shifts: state.shifts, partials },
+      { shifts: state.shifts.map(s => ids.has(s.id) ? { ...s, startTime: from, endTime: to } : s), partials },
+      state.timeOffs,
+    );
+    if (blocked) {
+      alert(blocked);
+      return;
+    }
     const firstName = me.name.split(' ')[0];
     const when = scope === 'future'
       ? `from ${shift.date} onward (${targets.length} shifts)`

@@ -1,5 +1,6 @@
-import type { Shift, TimeOff, User } from '../types';
+import type { PartialCoverage, Shift, TimeOff, User } from '../types';
 import { NON_SUPPORT_SHIFTS } from './tasks';
+import { weekStanding } from './workWeek';
 
 export const FINANCE_SPECIALIST = 'Finance Specialist';
 
@@ -26,7 +27,7 @@ export function financeGapShifts(agentId: string, date: string, shifts: Shift[],
 export interface LeaveEval {
   /** Non-null when the agent may NOT leave — show this to the agent. */
   blockedMessage: string | null;
-  /** Shifts the agent would still work that week after leaving this one. */
+  /** Full (8+ hour) days the agent would still work that week afterwards. */
   weeklyDayCount: number;
   /** Weekly minimum after crediting approved days off (normally 5). */
   weeklyAdjustedMin: number;
@@ -39,8 +40,12 @@ export interface LeaveEval {
  *  0. A finance specialist can't leave a shift that has no other finance
  *     specialist on it.
  *  1. A shift can't drop below its required headcount.
- *  2. Every agent owes 5 shifts a week unless an admin approved a day off,
- *     in which case the minimum drops by the size of the approved time off.
+ *  2. Every agent owes 5 days of at least 8 hours a week. Approved time off
+ *     lowers that by its size. Leaving a shift that doesn't cost a full day
+ *     is fine even when the agent is already short.
+ *
+ * `next` is the schedule after any other change made in the same step (a switch
+ * onto another shift), so those hours are counted too.
  *
  * The weekly minimum is a per-week rule, so a cross-week duty swap (cover a
  * teammate's Saturday, they cover yours next week) legitimately trips it —
@@ -53,28 +58,21 @@ export function evalSelfLeave(
   shifts: Shift[],
   timeOffs: TimeOff[],
   users: User[],
+  partials: PartialCoverage[],
+  next?: { shifts: Shift[]; partials: PartialCoverage[] },
 ): LeaveEval {
   const minRequired = shift.requiredAgents || 1;
   const afterCount = shift.assignedAgentIds.length - 1;
 
-  // Count the days they'd still work in this shift's week after removing this
-  // one, and reduce the minimum by any approved days off that week.
-  const d = new Date(shift.date + 'T12:00:00');
-  const monday = new Date(d);
-  monday.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  const weekDates: string[] = Array.from({ length: 7 }, (_, i) => {
-    const x = new Date(monday);
-    x.setDate(monday.getDate() + i);
-    return x.toISOString().slice(0, 10);
-  });
-  const weekDateSet = new Set(weekDates);
-  const weeklyDayCount = weekDates.filter(ds =>
-    shifts.some(s => s.id !== shift.id && s.date === ds && s.assignedAgentIds.includes(agentId))
-  ).length;
-  const approvedDaysOff = timeOffs
-    .filter(t => t.userId === agentId && (t.status || 'approved') === 'approved' && weekDateSet.has(t.date))
-    .reduce((sum, t) => sum + (t.halfDay ? 0.5 : 1), 0);
-  const weeklyAdjustedMin = Math.max(0, 5 - approvedDaysOff);
+  // Full working days (8+ hours) in this shift's week, before and after.
+  const agent = users.find(u => u.id === agentId) || { id: agentId };
+  const without = (next?.shifts || shifts).map(s =>
+    s.id === shift.id ? { ...s, assignedAgentIds: s.assignedAgentIds.filter(id => id !== agentId) } : s
+  );
+  const before = weekStanding(agent, shift.date, shifts, partials, timeOffs);
+  const after = weekStanding(agent, shift.date, without, next?.partials || partials, timeOffs);
+  const weeklyDayCount = after.days;
+  const weeklyAdjustedMin = after.min;
 
   // Rule 0: finance coverage.
   if (financeGapShifts(agentId, shift.date, [shift], users).length > 0) {
@@ -100,12 +98,12 @@ export function evalSelfLeave(
   const hasApprovedDayOff = timeOffs.some(t =>
     t.userId === agentId && t.date === shift.date && (t.status || 'approved') === 'approved'
   );
-  if (!hasApprovedDayOff && weeklyDayCount < weeklyAdjustedMin) {
+  if (!hasApprovedDayOff && weeklyDayCount < weeklyAdjustedMin && weeklyDayCount < before.days) {
     return {
       blockedMessage:
-        `Leaving this shift would drop you to ${weeklyDayCount} this week — you need at least ${weeklyAdjustedMin}.\n\n` +
+        `Leaving this shift would drop you to ${weeklyDayCount} full days (8+ hours) that week — you need at least ${weeklyAdjustedMin}.\n\n` +
         `• Trading with a teammate? Don't use Leave. Open this shift and pick "Swap Shift with Teammate" — that trades this shift for one of theirs, takes effect the moment they accept, and needs no admin. It also handles trades across different weeks (e.g. you cover their Saturday, they cover yours next week).\n\n` +
-        `• Just want a different shift (or only part of one)? Open this shift and pick "Switch to another shift".\n\n` +
+        `• Just want a different shift? Open this shift and pick "Switch to another shift". Your hours that day still need to add up to 8.\n\n` +
         `• Need the day off entirely? Request it from the Days Off tab so an admin can approve it.`,
       weeklyDayCount,
       weeklyAdjustedMin,

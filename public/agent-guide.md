@@ -59,6 +59,13 @@ If you see a shift that needs more agents, you can join it:
 
 - Click **"+ Join"** on any shift card on the calendar
 - Or click **"Join Shift"** in the expanded view
+- Choose **Full shift**, or **Part of it** to pick specific hours
+
+### Splitting Your Day
+You need **5 working days a week of at least 8 hours each**. You can split a day across two shifts, as long as the hours add up to 8:
+
+1. Join the other shift for the hours you want to move
+2. Then open your own shift, click **"Work only some hours"**, and shorten it
 
 ---
 

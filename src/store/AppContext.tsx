@@ -8,6 +8,7 @@ import { getHolidaysForDate as getPublicHolidays, type PublicHoliday } from '../
 import * as db from '../lib/database';
 import { sendSlackNotification } from '../utils/slack';
 import { isSwapExpired } from '../utils/swaps';
+import { coverageMinutes } from '../utils/workWeek';
 
 interface AppState {
   currentUser: User;
@@ -1274,12 +1275,12 @@ export function AppProvider({ children, currentUser }: { children: ReactNode; cu
     //  - clocked in, still on  → time so far (if it started < 16h ago)
     //  - clocked in, never out → forgotten clock-out: count the scheduled length
     const OPEN_SESSION_MAX_MS = 16 * 60 * 60 * 1000;
+    //    (only the hours they signed up for, on a partial shift)
     const scheduledMinutes = (shift: Shift) => {
-      const [sh, sm] = shift.startTime.split(':').map(Number);
-      const [eh, em] = shift.endTime.split(':').map(Number);
-      let mins = (eh * 60 + em) - (sh * 60 + sm);
-      if (mins < 0) mins += 24 * 60; // overnight shift
-      return mins;
+      const partial = getPartial(shift.id, agentId);
+      if (!partial && shift.startTime === shift.endTime) return 0; // unfinished flexible session
+      const [from, to] = coverageMinutes(shift, partial);
+      return to - from;
     };
     let totalMinutes = 0;
     const nowMs = Date.now();

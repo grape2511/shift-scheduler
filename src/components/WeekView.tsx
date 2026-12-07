@@ -5,6 +5,7 @@ import { ShiftCard } from './ShiftCard';
 import { ShiftModal } from './ShiftModal';
 import { ChevronLeft, ChevronRight, Plus, Copy, AlertTriangle, Pencil, Check, X } from 'lucide-react';
 import { isToday, startOfWeek } from 'date-fns';
+import { weekStanding, formatHours, MIN_DAYS_PER_WEEK } from '../utils/workWeek';
 import type { Shift } from '../types';
 
 export function WeekView({ weekDate, onWeekDateChange, focusDate }: { weekDate: Date; onWeekDateChange: (d: Date) => void; focusDate?: string }) {
@@ -267,7 +268,7 @@ export function WeekView({ weekDate, onWeekDateChange, focusDate }: { weekDate: 
       {isAdmin && (() => {
         const weekDateStrs = weekDays.map(d => formatDate(d));
         const weekDateSet = new Set(weekDateStrs);
-        const MIN_SHIFTS_PER_WEEK = 5;
+        const MIN_SHIFTS_PER_WEEK = MIN_DAYS_PER_WEEK;
 
         const weekStart = weekDateStrs[0]; // Monday — key for coverage notes
         const shiftLabels = ['USA Shift', 'EU Shift', 'Mid Shift'];
@@ -277,16 +278,13 @@ export function WeekView({ weekDate, onWeekDateChange, focusDate }: { weekDate: 
             return agentLabels.some(l => shiftLabels.includes(l));
           })
           .map(agent => {
-            const shiftCount = weekDateStrs.filter(dateStr => {
-              const shifts = getShiftsForDate(dateStr);
-              return shifts.some(s => s.assignedAgentIds.includes(agent.id));
-            }).length;
+            // Only days with 8+ scheduled hours count toward the minimum.
+            const { days: shiftCount, shortDays, min: adjustedMin } = weekStanding(agent, weekStart, state.shifts, state.partials || [], state.timeOffs);
             const approvedDaysOff = state.timeOffs
               .filter(t => t.userId === agent.id && (t.status || 'approved') === 'approved' && weekDateSet.has(t.date))
               .reduce((sum, t) => sum + (t.halfDay ? 0.5 : 1), 0);
-            const adjustedMin = Math.max(0, MIN_SHIFTS_PER_WEEK - approvedDaysOff);
             const note = (state.coverageNotes || []).find(n => n.userId === agent.id && n.weekStart === weekStart)?.note;
-            return { agent, shiftCount, approvedDaysOff, adjustedMin, note };
+            return { agent, shiftCount, shortDays, approvedDaysOff, adjustedMin, note };
           })
           .sort((a, b) => (a.shiftCount - a.adjustedMin) - (b.shiftCount - b.adjustedMin));
 
@@ -306,7 +304,7 @@ export function WeekView({ weekDate, onWeekDateChange, focusDate }: { weekDate: 
               )}
             </div>
             <div className="max-h-64 overflow-y-auto">
-              {agentSummary.map(({ agent, shiftCount, approvedDaysOff, adjustedMin, note }) => {
+              {agentSummary.map(({ agent, shiftCount, shortDays, approvedDaysOff, adjustedMin, note }) => {
                 const isShort = shiftCount < adjustedMin;
                 const isFlagged = isShort && !note; // red alarm only when unexplained
                 const hasDaysOff = approvedDaysOff > 0;
@@ -330,6 +328,15 @@ export function WeekView({ weekDate, onWeekDateChange, focusDate }: { weekDate: 
                             {approvedDaysOff === 1 ? '1 day off' : `${approvedDaysOff} days off`}
                           </span>
                         )}
+                        {shortDays.map(d => (
+                          <span
+                            key={d.date}
+                            className="text-[9px] px-1.5 py-0.5 bg-orange-100 text-orange-700 rounded-full font-medium shrink-0"
+                            title={`Only ${formatHours(d.hours)} scheduled on ${d.date}. Needs ${d.needed}h to count as a working day.`}
+                          >
+                            {formatShortDay(new Date(`${d.date}T12:00:00`))} {formatHours(d.hours)}/{d.needed}h
+                          </span>
+                        ))}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span className={`text-sm font-bold ${isFlagged ? 'text-red-600' : isShort ? 'text-indigo-600' : 'text-gray-700'}`}>

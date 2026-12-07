@@ -10,6 +10,7 @@ import { TIME_OFF_CATEGORIES, type TimeOffCategory } from '../types';
 import { insertTimeOff, deleteTimeOff as dbDeleteTimeOff, updateSwapRequestStatus } from '../lib/database';
 import { sendSlackNotification } from '../utils/slack';
 import { confirmClockOut } from '../utils/clock';
+import { weekStanding, formatHours } from '../utils/workWeek';
 import { FlexClockCard } from './FlexClockCard';
 
 export function MyShiftsView() {
@@ -152,13 +153,15 @@ export function MyShiftsView() {
   const MIN_WEEKLY_SHIFTS = 5;
   // Approved days off and public holidays count toward the minimum — an agent
   // taking PTO they're entitled to shouldn't be flagged as under-scheduled.
+  // A day only counts when its scheduled hours add up to 8 (4 on a half day off).
+  const standing = weekStanding(state.currentUser, formatDate(weekStart), state.shifts, state.partials || [], state.timeOffs);
   let weeklyAssignedShifts = 0;
   let weeklyDaysOff = 0;
   for (let i = 0; i < 7; i++) {
     const d = new Date(weekStart);
     d.setDate(d.getDate() + i);
-    const ds = d.toISOString().split('T')[0];
-    if (myShifts.some(s => s.date === ds)) weeklyAssignedShifts++;
+    const ds = formatDate(d);
+    if (standing.countedDates.has(ds)) weeklyAssignedShifts++;
     else if (
       myTimeOffs.some(t => t.date === ds && (t.status || 'approved') === 'approved') ||
       (state.currentUser.country && isPublicHoliday(state.currentUser.country, ds))
@@ -177,8 +180,10 @@ export function MyShiftsView() {
         <div className="mb-4 bg-red-600 text-white rounded-xl px-4 py-3 flex items-center gap-3">
           <AlertTriangle className="w-5 h-5 shrink-0" />
           <div>
-            <p className="text-sm font-semibold">You only have {weeklyShiftCount} shifts this week — minimum is {MIN_WEEKLY_SHIFTS}</p>
-            <p className="text-xs opacity-80">Please join additional shifts to meet the weekly requirement.</p>
+            <p className="text-sm font-semibold">You only have {weeklyShiftCount} full days this week — minimum is {MIN_WEEKLY_SHIFTS} days of 8 hours</p>
+            <p className="text-xs opacity-80">{standing.shortDays.length > 0
+              ? `Short days: ${standing.shortDays.map(d => `${d.date} (${formatHours(d.hours)} of ${d.needed}h)`).join(', ')}. Join another shift for the missing hours.`
+              : 'Please join additional shifts to meet the weekly requirement.'}</p>
           </div>
         </div>
       )}
@@ -197,13 +202,13 @@ export function MyShiftsView() {
               weeklyShiftCount === MIN_WEEKLY_SHIFTS ? 'text-blue-800' :
               'text-amber-800'
             }`}>
-              You are assigned to <strong>{weeklyAssignedShifts} shifts</strong> this week
+              You are assigned to <strong>{weeklyAssignedShifts} full days</strong> this week
               {weeklyDaysOff > 0 && <> + {weeklyDaysOff} day{weeklyDaysOff > 1 ? 's' : ''} off</>}
             </span>
             <div className="relative group">
               <span className="w-4 h-4 rounded-full bg-gray-300 text-white text-[10px] font-bold flex items-center justify-center cursor-help">?</span>
               <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 bg-gray-900 text-white text-xs rounded-lg p-3 hidden group-hover:block z-10">
-                <p className="mb-1">Minimum required: {MIN_WEEKLY_SHIFTS} shifts per week. Approved days off and public holidays count toward it.</p>
+                <p className="mb-1">Minimum required: {MIN_WEEKLY_SHIFTS} days of at least 8 hours per week. Approved days off and public holidays count toward it.</p>
                 {weeklyShiftCount > MIN_WEEKLY_SHIFTS ? (
                   <p>You have extra shifts. You can leave a shift where there are more than the minimum required agents assigned.</p>
                 ) : weeklyShiftCount === MIN_WEEKLY_SHIFTS ? (

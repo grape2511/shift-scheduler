@@ -5,6 +5,7 @@ import { v4 as uuid } from 'uuid';
 import { insertNotification } from '../lib/database';
 import { sendSlackNotification } from '../utils/slack';
 import { evalSelfLeave } from '../utils/leaveGuard';
+import { weekStanding, hoursChangeBlock, formatHours } from '../utils/workWeek';
 import type { Shift } from '../types';
 
 function toMin(hhmm: string): number {
@@ -23,8 +24,9 @@ function toHHMM(min: number): string {
  *
  * With `moveFrom`, this is a switch: the agent comes off `moveFrom` and onto
  * `shift` in one step. The leave guard still runs on `moveFrom` (headcount,
- * finance cover, weekly minimum), but counting the new shift, so moving within
- * the same week never trips the weekly minimum.
+ * finance cover, weekly minimum), counting the hours picked on the new shift.
+ *
+ * Shortening a shift the agent is already on runs the "5 days of 8 hours" check.
  */
 export function JoinShiftModal({ shift, onClose, moveFrom }: { shift: Shift; onClose: () => void; moveFrom?: Shift }) {
   const { state, dispatch, getPartial, setPartial, clearPartial } = useApp();
@@ -61,14 +63,38 @@ export function JoinShiftModal({ shift, onClose, moveFrom }: { shift: Shift; onC
   // A "partial" window that spans the whole shift is just a full join.
   const coversWholeShift = offFrom === 0 && offTo === dur;
 
+  // The schedule as it would be after confirming, to check and preview the week.
+  const partials = state.partials || [];
+  const isFull = mode === 'full' || coversWholeShift;
+  const next = {
+    shifts: state.shifts.map(s => {
+      if (s.id === shift.id && !alreadyOn) return { ...s, assignedAgentIds: [...s.assignedAgentIds, me] };
+      if (s.id === moveFrom?.id) return { ...s, assignedAgentIds: s.assignedAgentIds.filter(id => id !== me) };
+      return s;
+    }),
+    partials: [
+      ...partials.filter(p => !(p.shiftId === shift.id && p.userId === me)),
+      ...(isFull ? [] : [{ shiftId: shift.id, userId: me, startTime: from, endTime: to }]),
+    ],
+  };
+  const week = partialInvalid ? null : weekStanding(state.currentUser, shift.date, next.shifts, next.partials, state.timeOffs);
+  const shortDay = week?.shortDays.find(d => d.date === shift.date);
+
   const handleConfirm = () => {
     if (partialInvalid) return;
 
+    if (alreadyOn) {
+      const blocked = hoursChangeBlock(state.currentUser, [shift.date], { shifts: state.shifts, partials }, next, state.timeOffs);
+      if (blocked) {
+        alert(blocked);
+        return;
+      }
+    }
+
     if (moveFrom) {
-      const after = state.shifts.map(s =>
-        s.id === shift.id && !s.assignedAgentIds.includes(me) ? { ...s, assignedAgentIds: [...s.assignedAgentIds, me] } : s
+      const { blockedMessage, weeklyDayCount, weeklyAdjustedMin } = evalSelfLeave(
+        moveFrom, me, state.shifts, state.timeOffs, state.users, partials, next,
       );
-      const { blockedMessage, weeklyDayCount, weeklyAdjustedMin } = evalSelfLeave(moveFrom, me, after, state.timeOffs, state.users);
       if (blockedMessage) {
         alert(blockedMessage.replace(/^Cannot leave/, `Cannot switch off "${moveFrom.name}"`).replace(/^Leaving this shift/, 'Switching'));
         return;
@@ -76,8 +102,8 @@ export function JoinShiftModal({ shift, onClose, moveFrom }: { shift: Shift; onC
       dispatch({ type: 'UNASSIGN_AGENT', payload: { shiftId: moveFrom.id, agentId: me } });
       clearPartial(moveFrom.id, me);
 
-      const hours = mode === 'full' || coversWholeShift ? `${shift.startTime}–${shift.endTime}` : `${from}–${to}`;
-      const msg = `${state.currentUser.name} switched from "${moveFrom.name}" (${moveFrom.date}) to "${shift.name}" (${shift.date}, ${hours}) — ${weeklyDayCount}/${weeklyAdjustedMin} shifts that week`;
+      const hours = isFull ? `${shift.startTime}–${shift.endTime}` : `${from}–${to}`;
+      const msg = `${state.currentUser.name} switched from "${moveFrom.name}" (${moveFrom.date}) to "${shift.name}" (${shift.date}, ${hours}) — ${weeklyDayCount}/${weeklyAdjustedMin} full days that week`;
       const admin = state.users.find(u => u.role === 'admin');
       if (admin && admin.id !== me) {
         const notif = { id: uuid(), userId: admin.id, message: msg, timestamp: new Date().toISOString(), read: false, type: 'change' as const };
@@ -89,7 +115,7 @@ export function JoinShiftModal({ shift, onClose, moveFrom }: { shift: Shift; onC
     }
 
     if (!alreadyOn) dispatch({ type: 'ASSIGN_AGENT', payload: { shiftId: shift.id, agentId: me } });
-    if (mode === 'full' || coversWholeShift) clearPartial(shift.id, me);
+    if (isFull) clearPartial(shift.id, me);
     else setPartial(shift.id, me, from, to);
     onClose();
   };
@@ -178,6 +204,13 @@ export function JoinShiftModal({ shift, onClose, moveFrom }: { shift: Shift; onC
                 </p>
               )}
             </div>
+          )}
+
+          {week && !state.currentUser.flexibleHours && (
+            <p className={`text-xs rounded-lg px-2.5 py-2 border ${shortDay || week.days < week.min ? 'text-amber-800 bg-amber-50 border-amber-200' : 'text-gray-600 bg-gray-50 border-gray-200'}`}>
+              That week: <strong>{week.days} of {week.min} full days</strong>.
+              {shortDay && <> You'd have {formatHours(shortDay.hours)} on {shift.date}; it only counts as a working day at {shortDay.needed}h. Join another shift that day for the rest.</>}
+            </p>
           )}
         </div>
 

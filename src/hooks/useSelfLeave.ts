@@ -15,7 +15,7 @@ import type { Shift } from '../types';
  * blocking message is shown via alert()).
  */
 export function useSelfLeave() {
-  const { state, dispatch } = useApp();
+  const { state, dispatch, clearPartial } = useApp();
 
   return (shift: Shift): boolean => {
     const agentId = state.currentUser.id;
@@ -25,6 +25,7 @@ export function useSelfLeave() {
       state.shifts,
       state.timeOffs,
       state.users,
+      state.partials || [],
     );
     if (blockedMessage) {
       alert(blockedMessage);
@@ -32,13 +33,14 @@ export function useSelfLeave() {
     }
 
     dispatch({ type: 'UNASSIGN_AGENT', payload: { shiftId: shift.id, agentId } });
+    clearPartial(shift.id, agentId); // don't leave old hours behind if they're added back later
 
     const admin = state.users.find(u => u.role === 'admin');
     if (admin) {
       const notif = {
         id: uuid(),
         userId: admin.id,
-        message: `${state.currentUser.name} left "${shift.name}" on ${shift.date} — now ${weeklyDayCount}/${weeklyAdjustedMin} shifts that week`,
+        message: `${state.currentUser.name} left "${shift.name}" on ${shift.date} — now ${weeklyDayCount}/${weeklyAdjustedMin} full days that week`,
         timestamp: new Date().toISOString(),
         read: false,
         type: 'change' as const,
@@ -49,7 +51,7 @@ export function useSelfLeave() {
     const adminSlackUrl = state.users.find(u => u.role === 'admin' && u.slackWebhookUrl)?.slackWebhookUrl;
     if (adminSlackUrl) {
       sendSlackNotification(adminSlackUrl,
-        `🚪 *Shift left*: ${state.currentUser.name} removed themselves from "${shift.name}" (${shift.date}) — now ${weeklyDayCount}/${weeklyAdjustedMin} shifts that week`
+        `🚪 *Shift left*: ${state.currentUser.name} removed themselves from "${shift.name}" (${shift.date}) — now ${weeklyDayCount}/${weeklyAdjustedMin} full days that week`
       );
     }
     return true;
