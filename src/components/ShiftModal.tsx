@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../store/AppContext';
 import { v4 as uuid } from 'uuid';
-import { X, UserPlus, Check, Trash2, ChevronDown, ArrowRightLeft, MessageSquare, Clock } from 'lucide-react';
+import { X, UserPlus, Check, Trash2, ChevronDown, ArrowRightLeft, MessageSquare, Clock, Shuffle } from 'lucide-react';
 import { SHIFT_COLORS, getNextColor } from '../utils/colors';
 import { updateShift as dbUpdateShift, deleteShift as dbDeleteShift, deleteShifts as dbDeleteShifts } from '../lib/database';
 import { sendSlackNotification } from '../utils/slack';
@@ -725,6 +725,10 @@ function AgentShiftView({
   const [showSwap, setShowSwap] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [showEditHours, setShowEditHours] = useState(false);
+  const [showMyHours, setShowMyHours] = useState(false);
+  const [showSwitch, setShowSwitch] = useState(false);
+  const [switchDate, setSwitchDate] = useState(shift.date);
+  const [switchTarget, setSwitchTarget] = useState<Shift | null>(null);
   const [swapTargetId, setSwapTargetId] = useState('');
   const [swapTargetShiftId, setSwapTargetShiftId] = useState('');
   const [swapReason, setSwapReason] = useState('');
@@ -746,6 +750,12 @@ function AgentShiftView({
   const targetAgentShifts = swapTargetId
     ? getShiftsForAgent(swapTargetId).filter(s => s.date >= new Date().toISOString().split('T')[0])
     : [];
+
+  // Shifts the agent could move to on the chosen date (not ones they're already on).
+  const switchOptions = state.shifts
+    .filter(s => s.date === switchDate && s.id !== shift.id && !s.assignedAgentIds.includes(state.currentUser.id))
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const todayStr = new Date().toISOString().split('T')[0];
 
   const handleSwapRequest = () => {
     if (!swapTargetId || !swapTargetShiftId) return;
@@ -866,6 +876,75 @@ function AgentShiftView({
                 <span className="text-xs font-semibold text-amber-700">Note</span>
               </div>
               <p className="text-sm text-amber-800 whitespace-pre-wrap">{shift.notes}</p>
+            </div>
+          )}
+
+          {/* My hours + switch */}
+          {isAssignedToMe && !showSwitch && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setShowMyHours(true)}
+                className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-amber-700 bg-amber-50 rounded-lg hover:bg-amber-100 transition-colors border border-amber-200"
+              >
+                <Clock className="w-4 h-4" />
+                Work only some hours
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSwitch(true)}
+                className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-indigo-700 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors border border-indigo-200"
+              >
+                <Shuffle className="w-4 h-4" />
+                Switch to another shift
+              </button>
+            </div>
+          )}
+
+          {showSwitch && (
+            <div className="bg-indigo-50 rounded-lg border border-indigo-200 p-4 space-y-3">
+              <h4 className="text-sm font-medium text-indigo-800">Switch to another shift</h4>
+              <p className="text-xs text-indigo-600">Move yourself off this shift and onto another one — the whole shift or just some hours. No teammate needed.</p>
+              <div>
+                <label className="block text-xs font-medium text-indigo-700 mb-1">Date</label>
+                <input
+                  type="date"
+                  value={switchDate}
+                  min={todayStr}
+                  onChange={e => setSwitchDate(e.target.value)}
+                  className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 bg-white"
+                />
+              </div>
+              {switchOptions.length > 0 ? (
+                <div className="space-y-1.5">
+                  {switchOptions.map(s => {
+                    const filled = s.assignedAgentIds.length;
+                    const req = s.requiredAgents || 1;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setSwitchTarget(s)}
+                        className="w-full flex items-center gap-2 px-3 py-2 bg-white rounded-lg border border-indigo-100 hover:border-indigo-300 text-left transition-colors"
+                      >
+                        <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: s.color }} />
+                        <span className="text-sm font-medium text-gray-800">{s.name}</span>
+                        <span className="text-xs text-gray-500">{s.startTime}–{s.endTime}</span>
+                        <span className={`ml-auto text-[10px] font-semibold ${filled < req ? 'text-amber-600' : 'text-gray-400'}`}>{filled}/{req}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-indigo-600 italic">No other shifts on this date.</p>
+              )}
+              <button
+                type="button"
+                onClick={() => { setShowSwitch(false); setSwitchDate(shift.date); }}
+                className="w-full px-3 py-2 text-sm text-indigo-700 hover:bg-indigo-100 rounded-lg transition-colors"
+              >
+                Cancel
+              </button>
             </div>
           )}
 
@@ -1000,6 +1079,8 @@ function AgentShiftView({
       </div>
       {showJoin && <JoinShiftModal shift={shift} onClose={() => { setShowJoin(false); onClose(); }} />}
       {showEditHours && <EditHoursModal shift={shift} onClose={() => setShowEditHours(false)} onSaved={onClose} />}
+      {showMyHours && <JoinShiftModal shift={shift} onClose={() => { setShowMyHours(false); onClose(); }} />}
+      {switchTarget && <JoinShiftModal shift={switchTarget} moveFrom={shift} onClose={() => { setSwitchTarget(null); onClose(); }} />}
     </div>
   );
 }

@@ -105,6 +105,7 @@ export function evalSelfLeave(
       blockedMessage:
         `Leaving this shift would drop you to ${weeklyDayCount} this week — you need at least ${weeklyAdjustedMin}.\n\n` +
         `• Trading with a teammate? Don't use Leave. Open this shift and pick "Swap Shift with Teammate" — that trades this shift for one of theirs, takes effect the moment they accept, and needs no admin. It also handles trades across different weeks (e.g. you cover their Saturday, they cover yours next week).\n\n` +
+        `• Just want a different shift (or only part of one)? Open this shift and pick "Switch to another shift".\n\n` +
         `• Need the day off entirely? Request it from the Days Off tab so an admin can approve it.`,
       weeklyDayCount,
       weeklyAdjustedMin,

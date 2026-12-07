@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { useApp } from '../store/AppContext';
-import { Clock, X } from 'lucide-react';
+import { Clock, X, ArrowRightLeft } from 'lucide-react';
+import { v4 as uuid } from 'uuid';
+import { insertNotification } from '../lib/database';
+import { sendSlackNotification } from '../utils/slack';
+import { evalSelfLeave } from '../utils/leaveGuard';
 import type { Shift } from '../types';
 
 function toMin(hhmm: string): number {
@@ -16,8 +20,13 @@ function toHHMM(min: number): string {
  * Join a shift — either for the whole thing or just part of it. On a partial
  * join the agent is still added to the roster, but a coverage window is stored
  * and shown on the card so everyone can see exactly which hours they cover.
+ *
+ * With `moveFrom`, this is a switch: the agent comes off `moveFrom` and onto
+ * `shift` in one step. The leave guard still runs on `moveFrom` (headcount,
+ * finance cover, weekly minimum), but counting the new shift, so moving within
+ * the same week never trips the weekly minimum.
  */
-export function JoinShiftModal({ shift, onClose }: { shift: Shift; onClose: () => void }) {
+export function JoinShiftModal({ shift, onClose, moveFrom }: { shift: Shift; onClose: () => void; moveFrom?: Shift }) {
   const { state, dispatch, getPartial, setPartial, clearPartial } = useApp();
   const me = state.currentUser.id;
   const alreadyOn = shift.assignedAgentIds.includes(me);
@@ -43,12 +52,44 @@ export function JoinShiftModal({ shift, onClose }: { shift: Shift; onClose: () =
     { label: 'Q4', from: b[3], to: b[4] },
   ];
 
-  const partialInvalid = mode === 'partial' && (!from || !to || from === to);
+  // Offsets (minutes from shift start) so overnight shifts compare correctly.
+  const offFrom = (toMin(from || '00:00') - startMin + 1440) % 1440;
+  let offTo = (toMin(to || '00:00') - startMin + 1440) % 1440;
+  if (offTo === 0) offTo = 1440;
+  const outsideShift = offFrom >= dur || offTo > dur || offFrom >= offTo;
+  const partialInvalid = mode === 'partial' && (!from || !to || from === to || outsideShift);
+  // A "partial" window that spans the whole shift is just a full join.
+  const coversWholeShift = offFrom === 0 && offTo === dur;
 
   const handleConfirm = () => {
     if (partialInvalid) return;
+
+    if (moveFrom) {
+      const after = state.shifts.map(s =>
+        s.id === shift.id && !s.assignedAgentIds.includes(me) ? { ...s, assignedAgentIds: [...s.assignedAgentIds, me] } : s
+      );
+      const { blockedMessage, weeklyDayCount, weeklyAdjustedMin } = evalSelfLeave(moveFrom, me, after, state.timeOffs, state.users);
+      if (blockedMessage) {
+        alert(blockedMessage.replace(/^Cannot leave/, `Cannot switch off "${moveFrom.name}"`).replace(/^Leaving this shift/, 'Switching'));
+        return;
+      }
+      dispatch({ type: 'UNASSIGN_AGENT', payload: { shiftId: moveFrom.id, agentId: me } });
+      clearPartial(moveFrom.id, me);
+
+      const hours = mode === 'full' || coversWholeShift ? `${shift.startTime}–${shift.endTime}` : `${from}–${to}`;
+      const msg = `${state.currentUser.name} switched from "${moveFrom.name}" (${moveFrom.date}) to "${shift.name}" (${shift.date}, ${hours}) — ${weeklyDayCount}/${weeklyAdjustedMin} shifts that week`;
+      const admin = state.users.find(u => u.role === 'admin');
+      if (admin && admin.id !== me) {
+        const notif = { id: uuid(), userId: admin.id, message: msg, timestamp: new Date().toISOString(), read: false, type: 'change' as const };
+        dispatch({ type: 'ADD_NOTIFICATION', payload: notif });
+        insertNotification(notif);
+      }
+      const slackUrl = state.users.find(u => u.role === 'admin' && u.slackWebhookUrl)?.slackWebhookUrl;
+      if (slackUrl) sendSlackNotification(slackUrl, `🔀 *Shift switch*: ${msg}`);
+    }
+
     if (!alreadyOn) dispatch({ type: 'ASSIGN_AGENT', payload: { shiftId: shift.id, agentId: me } });
-    if (mode === 'full') clearPartial(shift.id, me);
+    if (mode === 'full' || coversWholeShift) clearPartial(shift.id, me);
     else setPartial(shift.id, me, from, to);
     onClose();
   };
@@ -58,12 +99,18 @@ export function JoinShiftModal({ shift, onClose }: { shift: Shift; onClose: () =
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
           <h3 className="text-sm font-semibold text-gray-900">
-            {alreadyOn ? 'Your hours' : 'Join'} — {shift.name}
+            {moveFrom ? 'Switch to' : alreadyOn ? 'Your hours' : 'Join'} — {shift.name}
           </h3>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X className="w-4 h-4" /></button>
         </div>
 
         <div className="px-5 py-4 space-y-4">
+          {moveFrom && (
+            <p className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-2 flex items-start gap-1.5">
+              <ArrowRightLeft className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>You'll come off <strong>{moveFrom.name}</strong> ({moveFrom.date} · {moveFrom.startTime}–{moveFrom.endTime}) and onto <strong>{shift.name}</strong> ({shift.date}).</span>
+            </p>
+          )}
           <p className="text-xs text-gray-500">
             Full shift is <strong>{shift.startTime}–{shift.endTime}</strong> ({tz}). Cover all of it, or just part.
           </p>
@@ -120,10 +167,16 @@ export function JoinShiftModal({ shift, onClose }: { shift: Shift; onClose: () =
                     className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400" />
                 </div>
               </div>
-              <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 shrink-0" />
-                You'll show on the shift as covering <strong>{from}–{to}</strong> only.
-              </p>
+              {from && to && from !== to && outsideShift ? (
+                <p className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                  Pick hours inside the shift ({shift.startTime}–{shift.endTime}).
+                </p>
+              ) : (
+                <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  You'll show on the shift as covering <strong>{from}–{to}</strong> only.
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -135,7 +188,9 @@ export function JoinShiftModal({ shift, onClose }: { shift: Shift; onClose: () =
             disabled={partialInvalid}
             className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {alreadyOn ? 'Save hours' : mode === 'full' ? 'Join full shift' : `Join ${from}–${to}`}
+            {moveFrom
+              ? (mode === 'full' ? 'Switch (full shift)' : `Switch (${from}–${to})`)
+              : alreadyOn ? 'Save hours' : mode === 'full' ? 'Join full shift' : `Join ${from}–${to}`}
           </button>
         </div>
       </div>
