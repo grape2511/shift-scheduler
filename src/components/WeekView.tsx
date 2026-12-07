@@ -3,6 +3,7 @@ import { useApp } from '../store/AppContext';
 import { getWeekDays, formatDate, formatShortDay, formatDayNum, formatWeekRange, addWeeks } from '../utils/dates';
 import { ShiftCard } from './ShiftCard';
 import { ShiftModal } from './ShiftModal';
+import { ClockedHoursCheck } from './ClockedHoursCheck';
 import { ChevronLeft, ChevronRight, Plus, Copy, AlertTriangle, Pencil, Check, X } from 'lucide-react';
 import { isToday, startOfWeek } from 'date-fns';
 import { weekStanding, formatHours, MIN_DAYS_PER_WEEK } from '../utils/workWeek';
@@ -400,6 +401,8 @@ export function WeekView({ weekDate, onWeekDateChange, focusDate }: { weekDate: 
           </div>
         );
       })()}
+
+      {isAdmin && <ClockedHoursCheck dates={weekDays.map(d => formatDate(d))} />}
 
       {showModal && (
         <ShiftModal
