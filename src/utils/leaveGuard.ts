@@ -37,12 +37,15 @@ export interface LeaveEval {
  * Decide whether the current agent may remove themselves from `shift`.
  *
  * Rules:
+ *  -. A Compliance Team shift is an extra, self-managed session outside the
+ *     weekly obligation, so leaving one is always allowed.
  *  0. A finance specialist can't leave a shift that has no other finance
  *     specialist on it.
  *  1. A shift can't drop below its required headcount.
  *  2. Every agent owes 5 days of at least 8 hours a week. Approved time off
  *     lowers that by its size. Leaving a shift that doesn't cost a full day
- *     is fine even when the agent is already short.
+ *     is fine even when the agent is already short. Flexible-hours agents are
+ *     exempt — they clock in freely and owe no fixed number of scheduled days.
  *
  * `next` is the schedule after any other change made in the same step (a switch
  * onto another shift), so those hours are counted too.
@@ -65,7 +68,7 @@ export function evalSelfLeave(
   const afterCount = shift.assignedAgentIds.length - 1;
 
   // Full working days (8+ hours) in this shift's week, before and after.
-  const agent = users.find(u => u.id === agentId) || { id: agentId };
+  const agent = users.find(u => u.id === agentId) || { id: agentId, flexibleHours: false };
   const without = (next?.shifts || shifts).map(s =>
     s.id === shift.id ? { ...s, assignedAgentIds: s.assignedAgentIds.filter(id => id !== agentId) } : s
   );
@@ -73,6 +76,12 @@ export function evalSelfLeave(
   const after = weekStanding(agent, shift.date, without, next?.partials || partials, timeOffs);
   const weeklyDayCount = after.days;
   const weeklyAdjustedMin = after.min;
+
+  // A Compliance Team shift is an extra, self-managed session that sits outside
+  // the weekly support obligation — an agent can always step out of one.
+  if (shift.name === 'Compliance Team') {
+    return { blockedMessage: null, weeklyDayCount, weeklyAdjustedMin };
+  }
 
   // Rule 0: finance coverage.
   if (financeGapShifts(agentId, shift.date, [shift], users).length > 0) {
@@ -98,7 +107,9 @@ export function evalSelfLeave(
   const hasApprovedDayOff = timeOffs.some(t =>
     t.userId === agentId && t.date === shift.date && (t.status || 'approved') === 'approved'
   );
-  if (!hasApprovedDayOff && weeklyDayCount < weeklyAdjustedMin && weeklyDayCount < before.days) {
+  // Flexible-hours agents clock in freely and owe no fixed number of scheduled
+  // days, so the weekly minimum doesn't apply to them (same as hoursChangeBlock).
+  if (!agent.flexibleHours && !hasApprovedDayOff && weeklyDayCount < weeklyAdjustedMin && weeklyDayCount < before.days) {
     return {
       blockedMessage:
         `Leaving this shift would drop you to ${weeklyDayCount} full days (8+ hours) that week — you need at least ${weeklyAdjustedMin}.\n\n` +
