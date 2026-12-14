@@ -9,6 +9,7 @@ import * as db from '../lib/database';
 import { sendSlackNotification } from '../utils/slack';
 import { isSwapExpired } from '../utils/swaps';
 import { coverageMinutes } from '../utils/workWeek';
+import { startYearFactor, prorate } from '../utils/pto';
 
 interface AppState {
   currentUser: User;
@@ -780,7 +781,7 @@ interface AppContextType {
   clearPartial: (shiftId: string, userId: string) => void;
   getMonthlyHours: (agentId: string, year: number, month: number) => number;
   getEnabledHolidayCountries: () => string[];
-  getPtoBalance: (agentId: string, year?: number) => { used: number; total: number; remaining: number; sickUsed: number; sickTotal: number; sickRemaining: number };
+  getPtoBalance: (agentId: string, year?: number) => { used: number; total: number; remaining: number; sickUsed: number; sickTotal: number; sickRemaining: number; prorated: boolean };
   refreshData: () => Promise<void>;
   setCoverageNote: (userId: string, weekStart: string, note: string) => void;
   clearCoverageNote: (userId: string, weekStart: string) => void;
@@ -1317,9 +1318,10 @@ export function AppProvider({ children, currentUser }: { children: ReactNode; cu
       .filter(t => t.category !== 'sick')
       .filter(t => holidaysDeduct || t.category !== 'religious') // skip religious/public if not deducting
       .reduce((sum, t) => sum + (t.halfDay ? 0.5 : 1), 0);
-    const total = agent?.ptoAllowance ?? 21;
-    const sickTotal = agent?.sickDaysAllowance ?? 7;
-    return { used, total, remaining: total - used, sickUsed, sickTotal, sickRemaining: sickTotal - sickUsed };
+    const factor = startYearFactor(agent?.startDate, y);
+    const total = prorate(agent?.ptoAllowance ?? 21, factor);
+    const sickTotal = prorate(agent?.sickDaysAllowance ?? 7, factor);
+    return { used, total, remaining: total - used, sickUsed, sickTotal, sickRemaining: sickTotal - sickUsed, prorated: factor < 1 };
   };
 
   const getEnabledHolidayCountries = (): string[] => {

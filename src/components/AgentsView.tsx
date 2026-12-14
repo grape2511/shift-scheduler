@@ -523,6 +523,8 @@ export function AgentsView() {
                     ptoAllowance={agent.ptoAllowance ?? 21}
                     sickDaysAllowance={agent.sickDaysAllowance ?? 7}
                     holidaysDeductPto={agent.holidaysDeductPto ?? true}
+                    startDate={agent.startDate ?? ''}
+                    prorated={getPtoBalance(agent.id).prorated}
                     dispatch={dispatch}
                   />
 
@@ -669,21 +671,26 @@ export function AgentsView() {
   );
 }
 
-function PtoEditor({ agentId, ptoAllowance, sickDaysAllowance, holidaysDeductPto, dispatch }: {
+function PtoEditor({ agentId, ptoAllowance, sickDaysAllowance, holidaysDeductPto, startDate, prorated, dispatch }: {
   agentId: string;
   ptoAllowance: number;
   sickDaysAllowance: number;
   holidaysDeductPto: boolean;
+  startDate: string;
+  prorated: boolean;
   dispatch: React.Dispatch<any>;
 }) {
   const [pto, setPto] = useState(ptoAllowance);
   const [sick, setSick] = useState(sickDaysAllowance);
   const [holidayDeduct, setHolidayDeduct] = useState(holidaysDeductPto);
-  const changed = pto !== ptoAllowance || sick !== sickDaysAllowance || holidayDeduct !== holidaysDeductPto;
+  const [start, setStart] = useState(startDate);
+  const changed = pto !== ptoAllowance || sick !== sickDaysAllowance || holidayDeduct !== holidaysDeductPto || start !== startDate;
 
   const handleSave = () => {
-    dispatch({ type: 'UPDATE_USER', payload: { id: agentId, updates: { ptoAllowance: pto, sickDaysAllowance: sick, holidaysDeductPto: holidayDeduct } } });
-    updateProfile(agentId, { ptoAllowance: pto, sickDaysAllowance: sick, holidaysDeductPto: holidayDeduct });
+    // startDate '' clears it (stored as null).
+    const updates = { ptoAllowance: pto, sickDaysAllowance: sick, holidaysDeductPto: holidayDeduct, startDate: start };
+    dispatch({ type: 'UPDATE_USER', payload: { id: agentId, updates } });
+    updateProfile(agentId, updates);
   };
 
   return (
@@ -714,6 +721,27 @@ function PtoEditor({ agentId, ptoAllowance, sickDaysAllowance, holidaysDeductPto
       ) : (
         <span className="text-[10px] text-gray-400">days/year</span>
       )}
+      <div className="w-full flex items-center justify-between mt-1.5 gap-2">
+        <span className="text-[10px] text-gray-400">
+          Start date
+          {prorated && start === startDate && <span className="ml-1 text-indigo-500">· allowance prorated this year</span>}
+        </span>
+        <div className="flex items-center gap-1">
+          <input
+            type="date"
+            min="2000-01-01"
+            max="2100-12-31"
+            value={start}
+            onChange={e => setStart(e.target.value)}
+            className="px-1 py-0.5 text-xs border border-gray-200 rounded bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          {start && (
+            <button onClick={() => setStart('')} title="Clear start date" className="text-gray-400 hover:text-gray-600">
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
       <div className="w-full flex items-center justify-between mt-1.5">
         <span className="text-[10px] text-gray-400">Holidays deduct PTO</span>
         <button
