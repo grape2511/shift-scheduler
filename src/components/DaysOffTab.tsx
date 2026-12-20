@@ -12,6 +12,7 @@ import { sendSlackNotification } from '../utils/slack';
 import { ScheduleView } from './ScheduleView';
 import { financeGapShifts } from '../utils/leaveGuard';
 import { GoogleCalendarSync } from './GoogleCalendarSync';
+import { activeDayOffs, dayOffUsed, dayOffFits, approvedDayOffAmount, fullDayOnceApproved } from '../utils/dayOff';
 
 export function DaysOffTab() {
   const { state, dispatch, getPtoBalance } = useApp();
@@ -98,9 +99,16 @@ export function DaysOffTab() {
     // request must NOT block a resubmission — circumstances may have changed and
     // the agent is allowed to ask again. Only pending/approved records count.
     const checkDates = timeOffMode === 'period' && timeOffEndDate ? getDatesInRange(timeOffDate, timeOffEndDate) : [timeOffDate];
-    const duplicates = checkDates.filter(d => myTimeOffs.some(t => t.date === d && (t.status || 'approved') !== 'rejected'));
+    // A day holds one full-day request or two half-day ones (e.g. ½ vacation + ½ sick).
+    const duplicates = checkDates.filter(d => !dayOffFits(myTimeOffs, state.currentUser.id, d, timeOffHalfDay));
     if (duplicates.length > 0) {
-      alert(`You already have a day off request for: ${duplicates.join(', ')}`);
+      const halfLeft = duplicates.filter(d => dayOffUsed(myTimeOffs, state.currentUser.id, d) === 0.5);
+      alert(
+        `You already have a day off request for: ${duplicates.join(', ')}` +
+        (halfLeft.length > 0 && !timeOffHalfDay
+          ? `\n\n${halfLeft.join(', ')} already has a half day — tick "Half day" to request the other half.`
+          : '\n\nTo change it, edit or cancel the existing request in your lists below.')
+      );
       return;
     }
 
@@ -230,6 +238,10 @@ export function DaysOffTab() {
     const status = to.status || 'approved';
     const changed = wasHalf !== editHalfDay || (to.category || 'vacation') !== editCategory || (to.reason || '') !== editReason;
     if (!changed) { setEditing(null); return; }
+    if (wasHalf && !editHalfDay && activeDayOffs(state.timeOffs, to.userId, to.date, to.id).length > 0) {
+      alert(`There's another half-day request on ${to.date}. Cancel that one first, then make this a full day.`);
+      return;
+    }
 
     setEditSaving(true);
     try {
@@ -250,7 +262,7 @@ export function DaysOffTab() {
       }
       // Full → half on an approved request: they're back on shift for half the day,
       // but we can't know which shift they were pulled from, so the admin re-adds them.
-      if (status === 'approved' && !wasHalf && editHalfDay) {
+      if (status === 'approved' && !wasHalf && editHalfDay && approvedDayOffAmount(state.timeOffs, to.userId, to.date, to.id) === 0) {
         rosterNote = ' — admin may need to re-add them to that day\'s shift';
       }
 
@@ -287,9 +299,11 @@ export function DaysOffTab() {
 
   const handleCalendarDayClick = (dateStr: string) => {
     // A rejected request shouldn't lock the day — allow re-requesting it.
-    const existing = myTimeOffs.find(t => t.date === dateStr && (t.status || 'approved') !== 'rejected');
-    if (!existing) {
+    // A day with one half-day request still has room for the other half.
+    const used = dayOffUsed(myTimeOffs, state.currentUser.id, dateStr);
+    if (used < 1) {
       setTimeOffDate(dateStr);
+      setTimeOffHalfDay(used === 0.5);
       setShowForm(true);
     }
   };
@@ -322,7 +336,7 @@ export function DaysOffTab() {
   // Check if approving a time-off would drop any shift below minimum required.
   // Half-day off leaves the agent on shift, so it never causes a shortage.
   const getShortageInfo = (timeOff: typeof state.timeOffs[0]) => {
-    if (timeOff.halfDay) return [];
+    if (!fullDayOnceApproved(state.timeOffs, timeOff)) return [];
     const shiftsOnDay = state.shifts.filter(s => s.date === timeOff.date && s.assignedAgentIds.includes(timeOff.userId));
     const shortages: { shiftName: string; afterCount: number; required: number; teammates: string[] }[] = [];
     shiftsOnDay.forEach(s => {
@@ -342,7 +356,10 @@ export function DaysOffTab() {
     if (!to) return;
 
     // Finance coverage: warn if this leaves a shift with no finance specialist.
-    const finGaps = to.halfDay ? [] : financeGapShifts(to.userId, to.date, state.shifts, state.users);
+    // Half-day off leaves the agent on shift — unless the other half is already
+    // approved, in which case approving this one takes the whole day off.
+    const fullDay = fullDayOnceApproved(state.timeOffs, to);
+    const finGaps = !fullDay ? [] : financeGapShifts(to.userId, to.date, state.shifts, state.users);
     if (finGaps.length > 0) {
       const agent = state.users.find(u => u.id === to.userId);
       if (!confirm(`⚠️ ${agent?.name} is the only finance specialist on ${finGaps.map(s => s.name).join(', ')} (${to.date}). Approving leaves no finance specialist on shift.\n\nApprove anyway?`)) return;
@@ -377,7 +394,7 @@ export function DaysOffTab() {
     updateTimeOffStatus(id, 'approved');
 
     // Half-day time off leaves the agent on their shifts — only full days unassign.
-    const shiftsOnDay = to.halfDay
+    const shiftsOnDay = !fullDay
       ? []
       : state.shifts.filter(s => s.date === to.date && s.assignedAgentIds.includes(to.userId));
     shiftsOnDay.forEach(s => {
@@ -393,7 +410,7 @@ export function DaysOffTab() {
     const slackPrefs2 = slackAdmin2?.slackNotifications || {};
     if (slackAdmin2?.slackWebhookUrl && (slackPrefs2.slackNotifyTimeOffApproval ?? true)) {
       const agent = state.users.find(u => u.id === to.userId);
-      const suffix = to.halfDay
+      const suffix = !fullDay
         ? ' (½ day — kept on shifts)'
         : shiftsOnDay.length > 0
           ? ` (removed from ${shiftsOnDay.length} shift${shiftsOnDay.length > 1 ? 's' : ''})`
@@ -674,11 +691,12 @@ export function DaysOffTab() {
                   // Ignore rejected records here: a rejected day is effectively free
                   // again (it stays visible in the Rejected list below) and must be
                   // re-requestable. After resubmission this picks the new pending one.
-                  const timeOff = myTimeOffs.find(t => t.date === dateStr && (t.status || 'approved') !== 'rejected');
+                  const dayOffs = activeDayOffs(myTimeOffs, state.currentUser.id, dateStr);
+                  const timeOff = dayOffs[0];
+                  const dayFull = dayOffUsed(myTimeOffs, state.currentUser.id, dateStr) >= 1;
                   const dayShifts = myShifts.filter(s => s.date === dateStr);
                   const inMonth = isSameMonth(day, calendarDate);
                   const isCurrentDay = isToday(day);
-                  const catInfo = timeOff ? getCategoryInfo(timeOff.category) : null;
                   const teamTimeOffs = state.timeOffs
                     .filter(t => t.date === dateStr && t.userId !== state.currentUser.id && (t.status || 'approved') !== 'rejected')
                     .map(t => ({ to: t, user: state.users.find(u => u.id === t.userId), cat: getCategoryInfo(t.category) }))
@@ -690,18 +708,23 @@ export function DaysOffTab() {
                     <div key={dateStr} className={`bg-white min-h-[60px] sm:min-h-[80px] ${isCurrentDay ? 'bg-indigo-50/30' : ''} ${!inMonth ? 'opacity-40' : ''} ${timeOff ? 'bg-amber-50/50' : ''}`}>
                       <div className="px-2 py-1 flex items-center justify-between">
                         <span className={`text-xs font-semibold ${isCurrentDay ? 'w-5 h-5 bg-indigo-600 text-white rounded-full flex items-center justify-center text-[10px]' : 'text-gray-500'}`}>{formatDayNum(day)}</span>
-                        {inMonth && !timeOff && (
-                          <button onClick={() => handleCalendarDayClick(dateStr)} className="p-0.5 text-gray-300 hover:text-amber-500 hover:bg-amber-50 rounded transition-colors opacity-0 hover:opacity-100 focus:opacity-100">
+                        {inMonth && !dayFull && (
+                          <button onClick={() => handleCalendarDayClick(dateStr)} title={timeOff ? 'Request the other half day' : 'Request this day off'} className="p-0.5 text-gray-300 hover:text-amber-500 hover:bg-amber-50 rounded transition-colors opacity-0 hover:opacity-100 focus:opacity-100">
                             <Plus className="w-3 h-3" />
                           </button>
                         )}
                       </div>
-                      {timeOff && catInfo && (
+                      {dayOffs.length > 0 && (
                         <div className="px-1">
-                          <div className={`text-[9px] font-medium rounded px-1 py-0.5 mb-0.5 truncate flex items-center gap-0.5 ${catInfo.color}`}>
-                            <span className="truncate">{(timeOff.status || 'approved') === 'pending' ? '⏳ ' : ''}{timeOff.halfDay ? '½ ' : ''}{catInfo.label}</span>
-                            {inMonth && <button onClick={() => handleRemove(timeOff.id)} className="shrink-0 hover:text-red-600"><X className="w-2.5 h-2.5" /></button>}
-                          </div>
+                          {dayOffs.map(d => {
+                            const catInfo = getCategoryInfo(d.category);
+                            return (
+                              <div key={d.id} className={`text-[9px] font-medium rounded px-1 py-0.5 mb-0.5 truncate flex items-center gap-0.5 ${catInfo.color}`}>
+                                <span className="truncate">{(d.status || 'approved') === 'pending' ? '⏳ ' : ''}{d.halfDay ? '½ ' : ''}{catInfo.label}</span>
+                                {inMonth && <button onClick={() => handleRemove(d.id)} title="Cancel this request" className="shrink-0 hover:text-red-600"><X className="w-2.5 h-2.5" /></button>}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                       <div className="px-1 pb-1 space-y-0.5">
@@ -814,7 +837,7 @@ export function DaysOffTab() {
                       </div>
                       <div className="flex items-center gap-1">
                         <button onClick={() => openEdit(to)} title="Edit this request" className="p-0.5 text-gray-300 hover:text-indigo-600"><Pencil className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => handleRemove(to.id)} className="p-0.5 text-gray-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => handleRemove(to.id)} title="Cancel this request" className="p-0.5 text-gray-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
                   );
@@ -842,7 +865,7 @@ export function DaysOffTab() {
                       </div>
                       <div className="flex items-center gap-1">
                         <button onClick={() => openEdit(to)} title="Edit this day off" className="p-0.5 text-gray-300 hover:text-indigo-600"><Pencil className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => handleRemove(to.id)} className="p-0.5 text-gray-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => handleRemove(to.id)} title="Cancel this request" className="p-0.5 text-gray-300 hover:text-red-500"><X className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
                   );

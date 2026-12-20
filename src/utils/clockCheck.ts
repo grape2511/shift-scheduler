@@ -36,7 +36,8 @@ export function clockIssues(
     const mine = shifts.filter(s => s.date === date && s.assignedAgentIds.includes(agent.id));
     if (mine.length === 0) continue;
     const off = timeOffs.filter(t => t.userId === agent.id && t.date === date && (t.status || 'approved') === 'approved');
-    if (off.some(t => !t.halfDay)) continue;
+    // Off the whole day: one full day, or two approved halves.
+    if (off.reduce((sum, t) => sum + (t.halfDay ? 0.5 : 1), 0) >= 1) continue;
 
     let expected = 0;
     let unfinished = false;
