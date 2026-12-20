@@ -98,7 +98,9 @@ export function weekStanding(
   for (const d of dates) {
     const h = hours.get(d)!;
     if (h <= 0) continue;
-    const needed = off.some(t => t.date === d && t.halfDay) ? MIN_HOURS_PER_DAY / 2 : MIN_HOURS_PER_DAY;
+    // ½ day off → 4h needed; two approved halves → the whole day is off.
+    const offAmt = Math.min(1, off.filter(t => t.date === d).reduce((sum, t) => sum + (t.halfDay ? 0.5 : 1), 0));
+    const needed = MIN_HOURS_PER_DAY * (1 - offAmt);
     // Flexible-hours agents have no fixed day length, so any day they work counts.
     if (agent.flexibleHours || h >= needed) countedDates.add(d);
     else shortDays.push({ date: d, hours: h, needed });

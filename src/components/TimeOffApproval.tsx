@@ -9,6 +9,7 @@ import { TIME_OFF_CATEGORIES } from '../types';
 import { isSwapExpired } from '../utils/swaps';
 import { financeGapShifts } from '../utils/leaveGuard';
 import { v4 as uuid } from 'uuid';
+import { fullDayOnceApproved } from '../utils/dayOff';
 
 export function TimeOffApproval() {
   const { state, dispatch, getAgentById, getShiftsForDate } = useApp();
@@ -25,7 +26,9 @@ export function TimeOffApproval() {
 
   const handleApprove = (id: string) => {
     const pending = state.timeOffs.find(t => t.id === id);
-    const finGaps = !pending || pending.halfDay ? [] : financeGapShifts(pending.userId, pending.date, state.shifts, state.users);
+    // A half day only takes the agent off shift once the other half is approved too.
+    const fullDay = !!pending && fullDayOnceApproved(state.timeOffs, pending);
+    const finGaps = !pending || !fullDay ? [] : financeGapShifts(pending.userId, pending.date, state.shifts, state.users);
     if (finGaps.length > 0) {
       const who = state.users.find(u => u.id === pending!.userId)?.name;
       if (!confirm(`⚠️ ${who} is the only finance specialist on ${finGaps.map(s => s.name).join(', ')} (${pending!.date}). Approving leaves no finance specialist on shift.\n\nApprove anyway?`)) return;
@@ -37,7 +40,7 @@ export function TimeOffApproval() {
       const agent = getAgentById(to.userId);
 
       // Half-day time off leaves the agent on their shifts — only full days unassign.
-      const shiftsOnDay = to.halfDay
+      const shiftsOnDay = !fullDay
         ? []
         : state.shifts.filter(s => s.date === to.date && s.assignedAgentIds.includes(to.userId));
       shiftsOnDay.forEach(s => {
@@ -59,7 +62,7 @@ export function TimeOffApproval() {
       });
       const slackUrl = state.users.find(u => u.role === 'admin' && u.slackWebhookUrl)?.slackWebhookUrl;
       if (slackUrl) {
-        const suffix = to.halfDay
+        const suffix = !fullDay
           ? ' (½ day — kept on shifts)'
           : shiftsOnDay.length > 0
             ? ` (removed from ${shiftsOnDay.length} shift${shiftsOnDay.length > 1 ? 's' : ''})`

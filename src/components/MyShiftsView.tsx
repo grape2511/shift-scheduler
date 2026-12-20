@@ -12,6 +12,7 @@ import { sendSlackNotification } from '../utils/slack';
 import { confirmClockOut } from '../utils/clock';
 import { weekStanding, formatHours } from '../utils/workWeek';
 import { FlexClockCard } from './FlexClockCard';
+import { dayOffUsed } from '../utils/dayOff';
 
 export function MyShiftsView() {
   const { state, dispatch, getShiftsForAgent, getPendingSwapRequests, getAgentById, getMonthlyHours, getPtoBalance } = useApp();
@@ -133,9 +134,11 @@ export function MyShiftsView() {
   };
 
   const handleCalendarDayClick = (dateStr: string) => {
-    const existing = myTimeOffs.find(t => t.date === dateStr);
-    if (!existing) {
+    // A day with one half-day request still has room for the other half.
+    const used = dayOffUsed(myTimeOffs, state.currentUser.id, dateStr);
+    if (used < 1) {
       setTimeOffDate(dateStr);
+      setTimeOffHalfDay(used === 0.5);
       setShowTimeOff(true);
     }
     // If day off exists, do nothing (use X button in the upcoming list to remove)
@@ -436,11 +439,12 @@ export function MyShiftsView() {
               <div className="grid grid-cols-7 gap-px bg-gray-200">
                 {calDays.map(day => {
                   const dateStr = formatDate(day);
-                  const timeOff = myTimeOffs.find(t => t.date === dateStr);
+                  const dayOffs = myTimeOffs.filter(t => t.date === dateStr);
+                  const timeOff = dayOffs.find(t => (t.status || 'approved') !== 'rejected');
+                  const dayFull = dayOffUsed(myTimeOffs, state.currentUser.id, dateStr) >= 1;
                   const dayShifts = myShifts.filter(s => s.date === dateStr);
                   const inMonth = isSameMonth(day, calendarDate);
                   const isCurrentDay = isToday(day);
-                  const catInfo = timeOff ? getCategoryInfo(timeOff.category) : null;
 
                   return (
                     <div
@@ -460,7 +464,7 @@ export function MyShiftsView() {
                         }`}>
                           {formatDayNum(day)}
                         </span>
-                        {inMonth && !timeOff && (
+                        {inMonth && !dayFull && (
                           <button
                             onClick={() => handleCalendarDayClick(dateStr)}
                             className="p-0.5 text-gray-300 hover:text-amber-500 hover:bg-amber-50 rounded transition-colors opacity-0 hover:opacity-100 focus:opacity-100"
@@ -471,21 +475,27 @@ export function MyShiftsView() {
                       </div>
 
                       {/* Time Off indicator */}
-                      {timeOff && catInfo && (
+                      {dayOffs.length > 0 && (
                         <div className="px-1">
-                          <div className={`text-[9px] font-medium rounded px-1 py-0.5 mb-0.5 truncate flex items-center gap-0.5 ${catInfo.color}`}>
-                            <span className="truncate">
-                              {(timeOff.status || 'approved') === 'pending' ? '⏳ ' : ''}{timeOff.halfDay ? '½ ' : ''}{catInfo.label}{timeOff.reason ? `: ${timeOff.reason}` : ''}{(timeOff.status || 'approved') === 'rejected' ? ' ❌' : ''}
-                            </span>
-                            {inMonth && (
-                              <button
-                                onClick={() => handleRemoveTimeOff(timeOff.id)}
-                                className="shrink-0 hover:text-red-600"
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                          </div>
+                          {dayOffs.map(d => {
+                            const catInfo = getCategoryInfo(d.category);
+                            return (
+                              <div key={d.id} className={`text-[9px] font-medium rounded px-1 py-0.5 mb-0.5 truncate flex items-center gap-0.5 ${catInfo.color}`}>
+                                <span className="truncate">
+                                  {(d.status || 'approved') === 'pending' ? '⏳ ' : ''}{d.halfDay ? '½ ' : ''}{catInfo.label}{d.reason ? `: ${d.reason}` : ''}{(d.status || 'approved') === 'rejected' ? ' ❌' : ''}
+                                </span>
+                                {inMonth && (
+                                  <button
+                                    onClick={() => handleRemoveTimeOff(d.id)}
+                                    title="Cancel this request"
+                                    className="shrink-0 hover:text-red-600"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
 
