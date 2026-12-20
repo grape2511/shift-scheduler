@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react';
 import { useApp } from '../store/AppContext';
 import { v4 as uuid } from 'uuid';
-import { Calendar, X, ChevronLeft, ChevronRight, Plus, Check, Pencil } from 'lucide-react';
+import { Calendar, X, ChevronLeft, ChevronRight, Plus, Check, Pencil, Trash2 } from 'lucide-react';
 import { updateTimeOffStatus, updateTimeOff } from '../lib/database';
 import { format, parseISO, addMonths, addDays, isSameMonth, isToday } from 'date-fns';
 import { getMonthCalendarDays, formatDate, formatDayNum, formatMonthYear } from '../utils/dates';
@@ -11,6 +11,7 @@ import { insertTimeOff, deleteTimeOff as dbDeleteTimeOff, insertNotification, up
 import { sendSlackNotification } from '../utils/slack';
 import { ScheduleView } from './ScheduleView';
 import { financeGapShifts } from '../utils/leaveGuard';
+import { GoogleCalendarSync } from './GoogleCalendarSync';
 
 export function DaysOffTab() {
   const { state, dispatch, getPtoBalance } = useApp();
@@ -418,11 +419,31 @@ export function DaysOffTab() {
     }
   };
 
+  // Admin: cancel/delete another agent's request (pending or approved) so they can
+  // re-request the date differently — e.g. swap a full sick day for two halves.
+  // Deleting an approved full day does NOT put the agent back on their shifts.
+  const handleAdminDelete = (to: TimeOff) => {
+    const agent = state.users.find(u => u.id === to.userId);
+    const status = to.status || 'approved';
+    const label = `${to.halfDay ? '½ ' : ''}${TIME_OFF_CATEGORIES.find(c => c.value === to.category)?.label || 'day off'}`;
+    const rosterNote = status === 'approved' && !to.halfDay
+      ? '\n\nThey will NOT be re-added to their shifts automatically.'
+      : '';
+    if (!confirm(`Delete ${agent?.name || 'this agent'}'s ${status} ${label} on ${to.date}?${rosterNote}`)) return;
+
+    dispatch({ type: 'REMOVE_TIME_OFF', payload: to.id });
+    dbDeleteTimeOff(to.id);
+
+    const notif = { id: uuid(), userId: to.userId, message: `Your ${label} request for ${to.date} was removed by an admin. You can submit a new request for that date.`, timestamp: new Date().toISOString(), read: false, type: 'info' as const };
+    dispatch({ type: 'ADD_NOTIFICATION', payload: notif });
+    insertNotification(notif);
+  };
+
   // Team days off (approved + pending, upcoming)
   const teamDaysOff = state.timeOffs
     .filter(t => t.userId !== state.currentUser.id && ['approved', 'pending'].includes(t.status || 'approved') && t.date >= format(now, 'yyyy-MM-dd'))
     .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(0, 20);
+    .slice(0, isApprover ? undefined : 20);
 
   return (
     <div>
@@ -439,6 +460,8 @@ export function DaysOffTab() {
           Request Time Off
         </button>
       </div>
+
+      <GoogleCalendarSync />
 
       {/* PTO Policy Link */}
       <div className="mb-4 flex items-center gap-2 text-xs text-indigo-600">
@@ -598,6 +621,9 @@ export function DaysOffTab() {
                           <button onClick={() => openEdit(to)} title="Edit this request" className="flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-gray-600 bg-gray-50 border border-gray-200 rounded-lg hover:bg-gray-100">
                             <Pencil className="w-3 h-3" />
                             Edit
+                          </button>
+                          <button onClick={() => handleAdminDelete(to)} title="Delete this request so the agent can re-request the date" className="flex items-center justify-center px-2 py-1.5 text-gray-400 bg-gray-50 border border-gray-200 rounded-lg hover:text-red-600 hover:bg-red-50">
+                            <Trash2 className="w-3 h-3" />
                           </button>
                           <button onClick={() => handleReject(to.id)} className="flex-1 flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100">
                             <X className="w-3 h-3" />
@@ -883,7 +909,14 @@ export function DaysOffTab() {
                         {to.halfDay && <span className="text-[9px] px-1 py-0.5 text-indigo-700 bg-indigo-50 rounded font-medium">½</span>}
                         {to.status === 'pending' && <span className="text-[9px] px-1.5 py-0.5 text-amber-700 bg-amber-50 rounded font-medium">Pending</span>}
                       </div>
-                      <span className="text-xs text-gray-500">{format(parseISO(to.date), 'MMM d')}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs text-gray-500">{format(parseISO(to.date), 'MMM d')}</span>
+                        {isApprover && (
+                          <button onClick={() => handleAdminDelete(to)} title={`Delete ${agent?.name}'s request`} className="p-0.5 text-gray-300 hover:text-red-500">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
